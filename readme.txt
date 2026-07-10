@@ -4,8 +4,8 @@ Tags: woocommerce, payments, stripe, checkout, caribbean
 Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 7.4
-Requires Plugins: handypay-payments, woocommerce
-Stable tag: 1.0.0
+Requires Plugins: woocommerce
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -21,11 +21,11 @@ Issue full or partial refunds right from the WooCommerce order screen - they are
 
 = Requires =
 
-This add-on needs the free **HandyPay Payments** plugin (active and connected to your HandyPay account) and **WooCommerce**.
+This add-on needs **WooCommerce** and the free **HandyPay Payments** plugin, active and connected to your HandyPay account. HandyPay Payments is not hosted in the WordPress.org directory - download it from [handypay.me](https://tryhandypay.com/wordpress-plugin).
 
 == Installation ==
 
-1. Install and activate **WooCommerce** and the **HandyPay Payments** plugin, and connect HandyPay with your API key.
+1. Install and activate **WooCommerce** and the **HandyPay Payments** plugin (download it from [handypay.me](https://tryhandypay.com/wordpress-plugin), it is not in the WordPress.org directory), and connect HandyPay with your API key.
 2. Install and activate **HandyPay for WooCommerce**.
 3. Go to **WooCommerce → Settings → Payments**, enable **HandyPay**, and save.
 
@@ -41,7 +41,7 @@ This plugin connects to the **HandyPay payments API** (`https://api.handypay.me`
 == Frequently Asked Questions ==
 
 = Do I need the HandyPay Payments plugin? =
-Yes. This gateway uses the connection and API key from the HandyPay Payments plugin.
+Yes. This gateway uses the connection and API key from the HandyPay Payments plugin. It is a free download from [handypay.me](https://tryhandypay.com/wordpress-plugin) (not hosted in the WordPress.org directory). If it is missing, the gateway stays inactive and an admin notice links to the download.
 
 = Is card data PCI compliant? =
 Yes. Customers pay on HandyPay's hosted page, so raw card data never touches your server (PCI SAQ-A).
@@ -50,6 +50,9 @@ Yes. Customers pay on HandyPay's hosted page, so raw card data never touches you
 Open the order in **WooCommerce → Orders**, click **Refund**, and issue a full or partial refund - it is processed through HandyPay automatically. You can also refund from the HandyPay Payments plugin or the HandyPay dashboard.
 
 == Changelog ==
+
+= 1.0.1 =
+* Removed handypay-payments from the Requires Plugins header. That plugin is distributed from handypay.me rather than the WordPress.org directory, so the header cannot resolve it. The dependency is handled by a runtime check whose admin notice links to the download.
 
 = 1.0.0 =
 * First public release: HandyPay payment gateway for WooCommerce (hosted checkout), block checkout support, native full/partial refunds from the WooCommerce order screen, and Caribbean local-bank settlement.

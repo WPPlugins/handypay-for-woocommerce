@@ -3,21 +3,21 @@
  * Plugin Name:       HandyPay for WooCommerce
  * Plugin URI:        https://handypay.me
  * Description:       Accept HandyPay card payments at WooCommerce checkout and settle to a local bank account - built for the Caribbean: Jamaica, Trinidad & Tobago, St. Lucia, Antigua, Guyana, the Bahamas and major markets. Customers pay on HandyPay's secure hosted page. Requires the HandyPay Payments plugin.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * WC requires at least: 7.0
  * Author:            HandyPay
  * License:           GPL v2 or later
  * Text Domain:       handypay-for-woocommerce
- * Requires Plugins:  handypay-payments, woocommerce
+ * Requires Plugins:  woocommerce
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'HANDYPAY_WC_VERSION', '1.0.0' );
+define( 'HANDYPAY_WC_VERSION', '1.0.1' );
 define( 'HANDYPAY_WC_FILE', __FILE__ );
 define( 'HANDYPAY_WC_DIR', plugin_dir_path( __FILE__ ) );
 define( 'HANDYPAY_WC_URL', plugin_dir_url( __FILE__ ) );
@@ -59,7 +59,25 @@ function handypay_wc_bootstrap() {
 		add_action(
 			'admin_notices',
 			function () use ( $missing ) {
-				echo '<div class="notice notice-warning"><p><strong>HandyPay for WooCommerce</strong> needs ' . esc_html( implode( ' + ', $missing ) ) . ' active to run.</p></div>';
+				// HandyPay Payments is distributed from handypay.me, not the
+				// WordPress.org directory, so point people at the download
+				// instead of relying on the Requires Plugins header.
+				$notice = sprintf(
+					/* translators: %s: list of missing plugin names */
+					esc_html__( 'HandyPay for WooCommerce needs %s active to run.', 'handypay-for-woocommerce' ),
+					esc_html( implode( ' + ', $missing ) )
+				);
+				if ( in_array( 'HandyPay Payments', $missing, true ) ) {
+					$notice .= ' ' . sprintf(
+						/* translators: %s: URL to download the HandyPay Payments plugin */
+						wp_kses(
+							__( 'Download the free HandyPay Payments plugin from <a href="%s" target="_blank" rel="noopener">handypay.me</a>.', 'handypay-for-woocommerce' ),
+							array( 'a' => array( 'href' => true, 'target' => true, 'rel' => true ) )
+						),
+						esc_url( 'https://tryhandypay.com/wordpress-plugin' )
+					);
+				}
+				echo '<div class="notice notice-warning"><p><strong>' . esc_html__( 'HandyPay for WooCommerce', 'handypay-for-woocommerce' ) . '</strong>: ' . wp_kses_post( $notice ) . '</p></div>';
 			}
 		);
 		return;
