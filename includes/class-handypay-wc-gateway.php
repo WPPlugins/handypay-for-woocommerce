@@ -61,6 +61,11 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 					__( 'Part of the HandyPay suite - one merchant account, paid to your local Caribbean bank. Also use %1$s for pay buttons &amp; links anywhere, and %2$s to take appointments with deposits.', 'handypay-for-woocommerce'),
 					'<a href="' . esc_url( admin_url( 'admin.php?page=handypay' ) ) . '">' . esc_html__( 'HandyPay Payments', 'handypay-for-woocommerce') . '</a>',
 					'<a href="' . esc_url( class_exists( 'Hpb_Admin' ) ? admin_url( 'admin.php?page=hpb' ) : 'https://handypay.me' ) . '">' . esc_html__( 'HandyPay Bookings', 'handypay-for-woocommerce') . '</a>'
+				) . ' ' . sprintf(
+					/* translators: 1: Pro plan link, 2: feedback link */
+					__( 'On HandyPay Pro your per-transaction fee drops — %1$s. Something broken or missing? %2$s.', 'handypay-for-woocommerce'),
+					'<a href="' . esc_url( class_exists( 'Handypay_Plan' ) ? admin_url( 'admin.php?page=handypay-plan' ) : 'https://merchant.handypay.me/dashboard/upgrade?source=wp-plugin' ) . '"' . ( class_exists( 'Handypay_Plan' ) ? '' : ' target="_blank" rel="noopener"' ) . '>' . esc_html__( 'see plans &amp; upgrade', 'handypay-for-woocommerce') . '</a>',
+					'<a href="' . esc_url( class_exists( 'Handypay_Feedback' ) ? admin_url( 'admin.php?page=handypay&hp_feedback=1' ) : 'mailto:support@tryhandypay.com' ) . '">' . esc_html__( 'Send us feedback', 'handypay-for-woocommerce') . '</a>'
 				),
 			),
 		);
@@ -158,6 +163,12 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			return;
 		}
 		$status = (string) ( $resp['status'] ?? $resp['payment_status'] ?? '' );
+		// A completed session can still be unpaid when a delayed-notification
+		// method is processing — the webhook settles those; don't pre-complete.
+		$pay_status = (string) ( $resp['payment_status'] ?? '' );
+		if ( 'unpaid' === $pay_status ) {
+			return;
+		}
 		if ( in_array( $status, array( 'paid', 'complete', 'completed', 'succeeded' ), true ) ) {
 			$order->payment_complete( $session_id );
 			$order->add_order_note( __( 'Payment confirmed by HandyPay on return.', 'handypay-for-woocommerce') );

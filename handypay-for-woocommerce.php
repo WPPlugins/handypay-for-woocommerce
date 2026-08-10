@@ -3,7 +3,7 @@
  * Plugin Name:       HandyPay for WooCommerce
  * Plugin URI:        https://handypay.me
  * Description:       Accept HandyPay card payments at WooCommerce checkout and settle to a local bank account - built for the Caribbean: Jamaica, Trinidad & Tobago, St. Lucia, Antigua, Guyana, the Bahamas and major markets. Customers pay on HandyPay's secure hosted page. Requires the HandyPay Payments plugin.
- * Version:           1.0.1
+ * Version:           1.0.2
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * WC requires at least: 7.0
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'HANDYPAY_WC_VERSION', '1.0.1' );
+define( 'HANDYPAY_WC_VERSION', '1.0.2' );
 define( 'HANDYPAY_WC_FILE', __FILE__ );
 define( 'HANDYPAY_WC_DIR', plugin_dir_path( __FILE__ ) );
 define( 'HANDYPAY_WC_URL', plugin_dir_url( __FILE__ ) );
@@ -130,10 +130,10 @@ function handypay_wc_bootstrap() {
 function handypay_wc_on_webhook( $type, $data, $event = array() ) {
 	$type = (string) $type;
 
-	$completion_events = array( 'checkout.session.completed', 'payment_intent.succeeded' );
+	$completion_events = array( 'checkout.session.completed', 'checkout.session.async_payment_succeeded', 'payment_intent.succeeded' );
 	$handled_events    = array_merge(
 		$completion_events,
-		array( 'charge.refunded', 'charge.dispute.created', 'charge.dispute.closed' )
+		array( 'checkout.session.async_payment_failed', 'charge.refunded', 'charge.dispute.created', 'charge.dispute.closed' )
 	);
 	if ( ! in_array( $type, $handled_events, true ) ) {
 		return;
@@ -172,9 +172,22 @@ function handypay_wc_on_webhook( $type, $data, $event = array() ) {
 		if ( $order->is_paid() ) {
 			return;
 		}
+		// Delayed-notification methods complete the session before the money
+		// moves; hold the order until async_payment_succeeded settles it.
+		if ( 'checkout.session.completed' === $type && 'unpaid' === (string) ( $data['payment_status'] ?? '' ) ) {
+			$order->add_order_note( __( 'HandyPay: payment is processing (delayed payment method). The order completes when payment settles.', 'handypay-for-woocommerce' ) );
+			return;
+		}
 		$txn_id = isset( $meta['hp_session'] ) ? (string) $meta['hp_session'] : (string) ( $data['id'] ?? $data['object']['id'] ?? '' );
 		$order->payment_complete( $txn_id );
 		$order->add_order_note( __( 'Payment confirmed by HandyPay webhook.', 'handypay-for-woocommerce' ) );
+		return;
+	}
+
+	if ( 'checkout.session.async_payment_failed' === $type ) {
+		if ( ! $order->is_paid() ) {
+			$order->update_status( 'failed', __( 'HandyPay: delayed payment failed to settle.', 'handypay-for-woocommerce' ) );
+		}
 		return;
 	}
 
@@ -229,37 +242,54 @@ function handypay_wc_sync_refund( $order, $data ) {
 
 	$refund_id = (string) ( $data['refund_id'] ?? $data['id'] ?? $data['object']['id'] ?? '' );
 
-	// Dedupe: bail if we already recorded a refund for this HandyPay refund id.
-	if ( $refund_id ) {
-		foreach ( $order->get_refunds() as $existing ) {
-			if ( $existing->get_refunded_payment() && $refund_id === $existing->get_meta( '_handypay_refund_id' ) ) {
-				return;
-			}
-		}
-	}
-
-	// Amount refunded in this event, in cents. Prefer the per-event amount, fall
-	// back to the cumulative amount_refunded Stripe sends on a charge.
-	$amount_cents = 0;
-	foreach ( array( 'amount_refunded', 'amount', 'amount_cents' ) as $key ) {
-		if ( isset( $data[ $key ] ) && is_numeric( $data[ $key ] ) ) {
-			$amount_cents = (int) $data[ $key ];
-			break;
-		}
-		if ( isset( $data['object'][ $key ] ) && is_numeric( $data['object'][ $key ] ) ) {
-			$amount_cents = (int) $data['object'][ $key ];
-			break;
-		}
-	}
-
 	$order_total      = (float) $order->get_total();
 	$already_refunded = (float) $order->get_total_refunded();
+	$remaining        = $order_total - $already_refunded;
 
-	// No usable amount → full refund of the remaining balance.
-	$amount = $amount_cents > 0 ? round( $amount_cents / 100, wc_get_price_decimals() ) : ( $order_total - $already_refunded );
+	// charge.refunded delivers the raw Charge, whose amount_refunded is the
+	// CUMULATIVE total across all refunds on that charge — and whose id (ch_…)
+	// is the same for every refund event. So a per-refund-id dedupe would drop
+	// every refund after the first, and recording amount_refunded directly
+	// would double-count. Instead, record the DELTA between Stripe's cumulative
+	// total and what WooCommerce already has: partial refunds sync one by one,
+	// and a redelivered event nets to zero.
+	$cumulative_cents = null;
+	if ( isset( $data['amount_refunded'] ) && is_numeric( $data['amount_refunded'] ) ) {
+		$cumulative_cents = (int) $data['amount_refunded'];
+	} elseif ( isset( $data['object']['amount_refunded'] ) && is_numeric( $data['object']['amount_refunded'] ) ) {
+		$cumulative_cents = (int) $data['object']['amount_refunded'];
+	}
+
+	if ( null !== $cumulative_cents ) {
+		$amount = round( $cumulative_cents / 100 - $already_refunded, wc_get_price_decimals() );
+		if ( $amount <= 0 ) {
+			return; // already recorded (redelivery, or a refund WooCommerce knew about first)
+		}
+	} else {
+		// Non-charge payload shapes: a per-event amount, or nothing (= refund the rest).
+		$amount_cents = 0;
+		foreach ( array( 'amount', 'amount_cents' ) as $key ) {
+			if ( isset( $data[ $key ] ) && is_numeric( $data[ $key ] ) ) {
+				$amount_cents = (int) $data[ $key ];
+				break;
+			}
+			if ( isset( $data['object'][ $key ] ) && is_numeric( $data['object'][ $key ] ) ) {
+				$amount_cents = (int) $data['object'][ $key ];
+				break;
+			}
+		}
+		// Dedupe by refund id for shapes that do carry a per-refund id.
+		if ( $refund_id ) {
+			foreach ( $order->get_refunds() as $existing ) {
+				if ( $existing->get_refunded_payment() && $refund_id === $existing->get_meta( '_handypay_refund_id' ) ) {
+					return;
+				}
+			}
+		}
+		$amount = $amount_cents > 0 ? round( $amount_cents / 100, wc_get_price_decimals() ) : $remaining;
+	}
 
 	// Never refund more than what is still outstanding on the order.
-	$remaining = $order_total - $already_refunded;
 	if ( $amount <= 0 || $remaining <= 0 ) {
 		$order->add_order_note( __( 'HandyPay reported a refund, but the order is already fully refunded in WooCommerce.', 'handypay-for-woocommerce' ) );
 		return;

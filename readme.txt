@@ -5,7 +5,7 @@ Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 7.4
 Requires Plugins: woocommerce
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -49,7 +49,16 @@ Yes. Customers pay on HandyPay's hosted page, so raw card data never touches you
 = How do refunds work? =
 Open the order in **WooCommerce → Orders**, click **Refund**, and issue a full or partial refund - it is processed through HandyPay automatically. You can also refund from the HandyPay Payments plugin or the HandyPay dashboard.
 
+= Which currency is sent to HandyPay? =
+The gateway uses the currency saved on each WooCommerce order. Amounts, checkout sessions, order notes, and refunds therefore stay in the order currency instead of assuming US or Jamaican dollars.
+
 == Changelog ==
+
+= 1.0.2 =
+* Fixed partial-refund sync: refunds issued from the HandyPay dashboard now record each partial amount correctly in WooCommerce (previously only the first partial refund synced).
+* Support for delayed (asynchronous) payment methods on the hosted checkout — orders now complete only when the money actually moves, and failed delayed payments mark the order failed.
+* Settings now link to HandyPay feedback and Pro plan upgrade (when the HandyPay Payments plugin is active).
+* Refreshed the HandyPay logo to match the current brand icon.
 
 = 1.0.1 =
 * Removed handypay-payments from the Requires Plugins header. That plugin is distributed from handypay.me rather than the WordPress.org directory, so the header cannot resolve it. The dependency is handled by a runtime check whose admin notice links to the download.
