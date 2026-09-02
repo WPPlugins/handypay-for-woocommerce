@@ -2,8 +2,9 @@
 /**
  * Uninstall cleanup for HandyPay for WooCommerce.
  *
- * Removes the gateway's stored settings. Payment records live in WooCommerce
- * orders and on the HandyPay platform, so nothing customer-facing is deleted here.
+ * Removes the gateway's stored settings. Payment and subscription records live
+ * on WooCommerce orders and on the HandyPay platform, so nothing customer-facing
+ * is deleted here and subscriptions keep billing at HandyPay.
  *
  * @package Handypay_WooCommerce
  */
@@ -15,6 +16,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 
 // The WooCommerce payment gateway stores its config under this option.
 delete_option( 'woocommerce_handypay_settings' );
+delete_option( 'handypay_wc_version' );
 
 // Multisite: clean each site too.
 if ( is_multisite() ) {
@@ -25,6 +27,7 @@ if ( is_multisite() ) {
 	foreach ( (array) $handypay_wc_blog_ids as $blog_id ) {
 		switch_to_blog( (int) $blog_id );
 		delete_option( 'woocommerce_handypay_settings' );
+		delete_option( 'handypay_wc_version' );
 		restore_current_blog();
 	}
 }
