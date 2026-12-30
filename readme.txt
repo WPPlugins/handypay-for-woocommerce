@@ -5,7 +5,7 @@ Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 7.4
 Requires Plugins: woocommerce, handypay-payments
-Stable tag: 1.3.0
+Stable tag: 1.3.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -83,6 +83,10 @@ The gateway uses the currency saved on each WooCommerce order. Amounts, checkout
 3. Everything about one subscription, with the buttons to cancel or resume it.
 
 == Changelog ==
+
+= 1.3.1 =
+* Customers no longer see messages from HandyPay that are meant for the shop. You find them in the order notes.
+* WooCommerce now tells you when HandyPay is switched on but not connected yet.
 
 = 1.3.0 =
 * The Subscriptions screen has a new look, with counts, search by order, name or email, and how often each subscription was renewed and for how much.

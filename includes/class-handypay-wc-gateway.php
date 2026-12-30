@@ -90,6 +90,30 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		);
 	}
 
+	/** Is there a HandyPay key for the mode the shop is in? */
+	public function is_account_connected() {
+		return ! method_exists( 'Handypay_Settings', 'active_api_key' ) || '' !== (string) Handypay_Settings::active_api_key();
+	}
+
+	/** WooCommerce then opens this page instead of switching on something nobody can use. */
+	public function needs_setup() {
+		return ! $this->is_account_connected();
+	}
+
+	public function admin_options() {
+		if ( $this->needs_setup() ) {
+			$test_only = handypay_wc_is_test_mode() && '' !== (string) Handypay_Settings::get( 'api_key', '' );
+			$text      = $test_only
+				? __( 'Test mode is on but there is no test key, so nobody can pay. Add a test key in HandyPay Settings, or go live.', 'handypay-for-woocommerce' )
+				: __( 'Connect your HandyPay account first. Until then customers do not see HandyPay at checkout.', 'handypay-for-woocommerce' );
+			$button    = current_user_can( 'manage_options' )
+				? '<a class="button" href="' . esc_url( admin_url( 'admin.php?page=' . ( $test_only ? 'handypay-settings' : 'handypay-setup' ) ) ) . '">' . ( $test_only ? esc_html__( 'Open HandyPay settings', 'handypay-for-woocommerce' ) : esc_html__( 'Connect HandyPay', 'handypay-for-woocommerce' ) ) . '</a>'
+				: esc_html__( 'Ask an administrator of this website to do it.', 'handypay-for-woocommerce' );
+			echo '<div class="notice notice-warning inline"><p>' . esc_html( $text ) . ' ' . $button . '</p></div>'; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped above.
+		}
+		parent::admin_options();
+	}
+
 	/** Only offer the gateway when the HandyPay connection is configured. */
 	public function is_available() {
 		if ( 'yes' !== $this->enabled ) {
@@ -155,17 +179,25 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		);
 	}
 
-	/** Show the shopper a clean notice for an API failure. */
-	private function fail( $resp, $prefix ) {
+	/** Show the shopper a clean notice for an API failure. What HandyPay said is for the shop, so it goes into the order. */
+	private function fail( $resp, $prefix, $order = null ) {
 		$data = is_wp_error( $resp ) ? $resp->get_error_data() : null;
 		if ( is_wp_error( $resp ) && 'handypay_suspended' === $resp->get_error_code() ) {
 			wc_add_notice( __( 'Payments are temporarily unavailable. Please try again later.', 'handypay-for-woocommerce' ), 'error' );
 		} elseif ( is_array( $data ) && 429 === (int) ( $data['status'] ?? 0 ) ) {
 			wc_add_notice( __( 'Checkout is busy right now. Please wait a minute and try again.', 'handypay-for-woocommerce' ), 'error' );
-		} elseif ( is_wp_error( $resp ) ) {
+		} elseif ( is_wp_error( $resp ) && ( 'amount_too_small' === $resp->get_error_code() || current_user_can( 'manage_woocommerce' ) ) ) {
 			wc_add_notice( $prefix . ' ' . $resp->get_error_message(), 'error' );
+		} elseif ( is_wp_error( $resp ) ) {
+			wc_add_notice( __( 'The payment could not be started. Please choose another way to pay, or contact the shop.', 'handypay-for-woocommerce' ), 'error' );
 		} else {
 			wc_add_notice( $prefix . ' ' . __( 'Please try again.', 'handypay-for-woocommerce' ), 'error' );
+		}
+		if ( $order && is_wp_error( $resp ) && $resp->get_error_message() !== $order->get_meta( '_handypay_last_refusal' ) ) {
+			/* translators: %s: what HandyPay answered */
+			$order->add_order_note( sprintf( __( 'HandyPay did not start the payment: %s', 'handypay-for-woocommerce' ), $resp->get_error_message() ) );
+			$order->update_meta_data( '_handypay_last_refusal', $resp->get_error_message() );
+			$order->save();
 		}
 		return array( 'result' => 'failure' );
 	}
@@ -211,7 +243,7 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		}
 		$resp = $client->create_payment_session( $args );
 		if ( is_wp_error( $resp ) ) {
-			return $this->fail( $resp, __( 'Payment could not be started:', 'handypay-for-woocommerce' ) );
+			return $this->fail( $resp, __( 'Payment could not be started:', 'handypay-for-woocommerce' ), $order );
 		}
 
 		$session_id   = (string) ( $resp['session_id'] ?? $resp['id'] ?? '' );
@@ -424,7 +456,7 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		}
 		$resp = $client->create_subscription_session( $args );
 		if ( is_wp_error( $resp ) ) {
-			return $this->fail( $resp, __( 'Subscription could not be started:', 'handypay-for-woocommerce' ) );
+			return $this->fail( $resp, __( 'Subscription could not be started:', 'handypay-for-woocommerce' ), $order );
 		}
 
 		$session_id   = (string) ( $resp['session_id'] ?? $resp['id'] ?? '' );
