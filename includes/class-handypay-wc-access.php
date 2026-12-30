@@ -55,11 +55,16 @@ class Handypay_WC_Access {
 		update_user_meta( $user_id, self::USER_META, $subs );
 
 		$active = Handypay_WC_Subscription::is_access_active( $record, self::grace_days() );
-		if ( $role ) {
-			if ( $active ) {
-				self::grant_role( $user_id, $role, $order->get_id() );
-			} else {
-				self::revoke_role( $user_id, $role, $order->get_id() );
+		if ( $active && $role ) {
+			self::grant_role( $user_id, $role, $order->get_id() );
+		} elseif ( ! $active ) {
+			// Everything this subscription ever granted, whatever the product
+			// says now: its role may have been changed or cleared since.
+			$granted = get_user_meta( $user_id, self::GRANTED_META, true );
+			foreach ( is_array( $granted ) ? $granted : array() as $given => $orders ) {
+				if ( in_array( (int) $order->get_id(), array_map( 'intval', (array) $orders ), true ) ) {
+					self::revoke_role( $user_id, $given, $order->get_id() );
+				}
 			}
 		}
 
@@ -75,7 +80,9 @@ class Handypay_WC_Access {
 
 	private static function grant_role( $user_id, $role, $order_id ) {
 		$user = get_userdata( $user_id );
-		if ( ! $user || ! get_role( $role ) ) {
+		// The product's role setting can be written by anyone who may edit
+		// products (REST API, imports), so the check that counts is here.
+		if ( ! $user || ! Handypay_WC_Product::is_grantable_role( $role ) ) {
 			return;
 		}
 		$granted = get_user_meta( $user_id, self::GRANTED_META, true );

@@ -26,6 +26,7 @@ class Handypay_WC_Product {
 		add_action( 'woocommerce_before_calculate_totals', array( __CLASS__, 'adjust_cart_prices' ), 20 );
 		add_action( 'woocommerce_checkout_create_order_line_item', array( __CLASS__, 'add_line_item_meta' ), 10, 3 );
 		add_filter( 'woocommerce_product_data_tabs', array( __CLASS__, 'tab_classes' ) );
+		add_filter( 'woocommerce_coupon_is_valid', array( __CLASS__, 'refuse_coupon' ), 20, 3 );
 	}
 
 	/** Parent product id for variations, the product id otherwise. */
@@ -85,16 +86,69 @@ class Handypay_WC_Product {
 		}
 	}
 
-	/** Roles an admin may grant subscribers: every role except administrator. */
+	/**
+	 * Capabilities that let someone run the site, the store or other people's
+	 * content. A role with any of these can never be sold with a product.
+	 */
+	const STAFF_CAPABILITIES = array(
+		'manage_options', 'edit_users', 'create_users', 'delete_users', 'promote_users', 'remove_users', 'list_users',
+		'edit_others_posts', 'edit_others_pages', 'delete_others_posts', 'delete_others_pages', 'edit_pages', 'manage_categories', 'moderate_comments',
+		'unfiltered_html', 'unfiltered_upload', 'edit_files', 'import', 'export', 'edit_theme_options', 'edit_dashboard', 'customize',
+		'install_plugins', 'activate_plugins', 'update_plugins', 'edit_plugins', 'delete_plugins', 'upload_plugins',
+		'install_themes', 'switch_themes', 'update_themes', 'edit_themes', 'delete_themes', 'upload_themes', 'update_core',
+		'manage_woocommerce', 'view_woocommerce_reports', 'edit_shop_orders', 'edit_others_shop_orders', 'edit_products', 'edit_others_products', 'edit_shop_coupons',
+		'manage_sites', 'manage_network', 'manage_network_users', 'manage_network_plugins', 'manage_network_options',
+	);
+
+	/** May subscribers be given this role? Checked when it is saved AND when it is granted. */
+	public static function is_grantable_role( $slug ) {
+		$role = $slug ? get_role( $slug ) : null;
+		if ( ! $role || 'administrator' === $slug ) {
+			return false;
+		}
+		return ! array_intersect( self::STAFF_CAPABILITIES, array_keys( array_filter( (array) $role->capabilities ) ) );
+	}
+
+	/** Roles that may be granted to subscribers. */
 	public static function grantable_roles() {
 		$roles = array();
 		foreach ( wp_roles()->roles as $slug => $role ) {
-			if ( 'administrator' === $slug ) {
-				continue;
+			if ( self::is_grantable_role( $slug ) ) {
+				$roles[ $slug ] = translate_user_role( $role['name'] );
 			}
-			$roles[ $slug ] = translate_user_role( $role['name'] );
 		}
 		return $roles;
+	}
+
+	// ── Coupons ─────────────────────────────────────────────────────────────
+
+	/**
+	 * HandyPay bills the same amount every period, so a coupon taken off at
+	 * signup would be taken off every renewal for good. Until a discount can
+	 * be limited to the first payment, coupons are refused on subscriptions.
+	 *
+	 * A store that wants the discount on every renewal can opt in:
+	 * add_filter( 'handypay_wc_coupon_applies_to_every_renewal', '__return_true' );
+	 */
+	public static function coupons_allowed() {
+		return (bool) apply_filters( 'handypay_wc_coupon_applies_to_every_renewal', false );
+	}
+
+	public static function coupon_message() {
+		return __( 'Coupons cannot be used on subscriptions.', 'handypay-for-woocommerce' );
+	}
+
+	/** @throws Exception WooCommerce shows the message next to the coupon field. */
+	public static function refuse_coupon( $valid, $coupon, $discounts = null ) {
+		if ( ! $valid || ! $discounts || ! is_callable( array( $discounts, 'get_items' ) ) || self::coupons_allowed() ) {
+			return $valid;
+		}
+		foreach ( $discounts->get_items() as $item ) {
+			if ( ! empty( $item->product ) && self::is_subscription( $item->product ) ) {
+				throw new Exception( esc_html( self::coupon_message() ), 100 );
+			}
+		}
+		return $valid;
 	}
 
 	/** Product data tabs: nothing to add, but keep General visible for both types. */
@@ -164,16 +218,28 @@ class Handypay_WC_Product {
 				'description' => __( 'Shipping is charged at signup only. Leave unticked to include shipping in every renewal (subscription boxes).', 'handypay-for-woocommerce' ),
 			)
 		);
+		$roles   = self::grantable_roles();
+		$current = (string) get_post_meta( $pid, '_handypay_sub_role', true );
 		woocommerce_wp_select(
 			array(
-				'id'          => '_handypay_sub_role',
-				'label'       => __( 'Grant role while active', 'handypay-for-woocommerce' ),
-				'description' => __( 'Logged-in subscribers get this role while the subscription is active and lose it when it ends. Use it with the [handypay_members] shortcode or the Members-only block to unlock content.', 'handypay-for-woocommerce' ),
-				'desc_tip'    => true,
-				'options'     => array( '' => __( 'None', 'handypay-for-woocommerce' ) ) + self::grantable_roles(),
-				'value'       => get_post_meta( $pid, '_handypay_sub_role', true ),
+				'id'                => '_handypay_sub_role',
+				'label'             => __( 'Grant role while active', 'handypay-for-woocommerce' ),
+				'description'       => __( 'Logged-in subscribers get this role while the subscription is active and lose it when it ends. Use it with the [handypay_members] shortcode or the Members-only block to unlock content. Roles that can manage the site or the store are not offered, and only an administrator can change this.', 'handypay-for-woocommerce' ),
+				'desc_tip'          => true,
+				'options'           => array( '' => __( 'None', 'handypay-for-woocommerce' ) ) + $roles,
+				'value'             => $current,
+				'custom_attributes' => current_user_can( 'promote_users' ) ? array() : array( 'disabled' => 'disabled' ),
 			)
 		);
+		if ( '' !== $current && ! isset( $roles[ $current ] ) ) {
+			echo '<p class="form-field"><strong>' . esc_html(
+				sprintf(
+					/* translators: %s: role name */
+					__( 'The role "%s" can manage your site or store, so new subscribers no longer get it. Choose another role.', 'handypay-for-woocommerce' ),
+					$current
+				)
+			) . '</strong></p>';
+		}
 		echo '</div>';
 	}
 
@@ -190,8 +256,11 @@ class Handypay_WC_Product {
 		$fee = isset( $_POST['_handypay_sub_signup_fee'] ) ? wc_format_decimal( wp_unslash( $_POST['_handypay_sub_signup_fee'] ) ) : '';
 		update_post_meta( $post_id, '_handypay_sub_signup_fee', '' === $fee ? '' : max( 0, (float) $fee ) );
 		update_post_meta( $post_id, '_handypay_sub_ship_once', isset( $_POST['_handypay_sub_ship_once'] ) ? 'yes' : 'no' );
-		$role = isset( $_POST['_handypay_sub_role'] ) ? sanitize_key( wp_unslash( $_POST['_handypay_sub_role'] ) ) : '';
-		update_post_meta( $post_id, '_handypay_sub_role', array_key_exists( $role, self::grantable_roles() ) ? $role : '' );
+		// Handing out roles is an administrator's decision, not a shop manager's.
+		if ( current_user_can( 'promote_users' ) ) {
+			$role = isset( $_POST['_handypay_sub_role'] ) ? sanitize_key( wp_unslash( $_POST['_handypay_sub_role'] ) ) : '';
+			update_post_meta( $post_id, '_handypay_sub_role', self::is_grantable_role( $role ) ? $role : '' );
+		}
 		// phpcs:enable
 	}
 

@@ -5,7 +5,7 @@ Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 7.4
 Requires Plugins: woocommerce, handypay-payments
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,7 +40,7 @@ This add-on needs **WooCommerce** and **HandyPay Payments 1.2.0 or newer**, acti
 This plugin connects to the **HandyPay payments API** (`https://api.handypay.me`) to create checkout sessions and process card payments through HandyPay's payment processor (**Stripe**). This is required for the plugin to accept payments.
 
 * **When:** when a customer places an order using HandyPay, and when the store owner views or manages payments.
-* **Data sent:** order amount and currency, order/line item descriptions, the customer's email (if provided at checkout), and your HandyPay API key for authentication. Raw card details are collected by HandyPay/Stripe directly and are never sent to or stored on your site.
+* **Data sent:** order number, amount and currency, order/line item descriptions, the customer's name and email (if provided at checkout), your site address, and your HandyPay API key for authentication. Raw card details are collected by HandyPay/Stripe directly and are never sent to or stored on your site.
 * **HandyPay:** Terms - https://handypay.me/terms · Privacy - https://handypay.me/privacy
 * **Stripe (payment processor):** Terms - https://stripe.com/legal · Privacy - https://stripe.com/privacy
 
@@ -61,6 +61,12 @@ From **My Account → Subscriptions**. "Update card" opens HandyPay's secure man
 = How do I unlock content for subscribers? =
 On the subscription product, choose a role under **Grant role while active**. Then wrap content in `[handypay_members product="123"]...[/handypay_members]` or use the **Members only (HandyPay)** block. Access is removed when the subscription ends, after the grace period you set in the gateway settings for failed payments.
 
+= Can customers use a coupon on a subscription? =
+Not yet. HandyPay bills the same amount every period, so a coupon would lower every renewal for good. Coupons work as usual on all other products.
+
+= Why is an order on hold with a HandyPay note? =
+HandyPay took a payment that does not fit the order: the amount changed after the customer opened the payment page, or the order was already cancelled. The money is safe. Check the order, then send the goods or refund the customer.
+
 = Is card data PCI compliant? =
 Yes. Customers pay on HandyPay's hosted page, so raw card data never touches your server (PCI SAQ-A).
 
@@ -71,6 +77,23 @@ Open the order in **WooCommerce → Orders**, click **Refund**, and issue a full
 The gateway uses the currency saved on each WooCommerce order. Amounts, checkout sessions, order notes, and refunds therefore stay in the order currency instead of assuming US or Jamaican dollars.
 
 == Changelog ==
+
+= 1.2.1 =
+Important security and payment fixes. Please update HandyPay Payments to 1.2.1 as well.
+
+* Security: on stores using WooCommerce's older order storage, a HandyPay payment made somewhere else (a pay button, link or booking) could mark the newest unpaid order as paid. An order is now only paid by a payment made for that order, on that store, for the right amount and currency. After updating, affected stores are offered a check of their recent orders.
+* Security: a subscription product can no longer grant a role that manages the site or the store, and only an administrator can choose the role.
+* Fixed: the Cancel, Update card, Keep subscription, Resume and Sync buttons did nothing. They now work in My Account, on the Subscriptions screen and on the order screen.
+* Fixed: renewals now create orders on stores using the older order storage.
+* Fixed: a one-time coupon lowered every renewal for good. Coupons are now refused on subscriptions. Existing subscriptions are not changed.
+* Fixed: refunding 0.00 to restock an item refunded the whole order.
+* Fixed: with a free trial, shipping for the first delivery was shown as paid but not charged.
+* Fixed: two stores on one HandyPay account could change each other's orders.
+* Fixed: an old checkout page running out no longer cancels an order the customer is paying another way, and reloading the thank-you page no longer releases an order you put on hold.
+* Fixed: checkout stopped with an error when HandyPay Payments was older than 1.2.0. HandyPay is now hidden until that plugin is updated.
+* New: orders where the payment does not match, or that were paid twice, are put in front of you with a notice.
+* New: test mode is shown at checkout, and test orders are labelled in the order list.
+* Placing the same order twice returns to the payment page that is already open, and one visitor can no longer use up your store's HandyPay request limit.
 
 = 1.2.0 =
 * Subscriptions, complete: renewals become linked WooCommerce orders, failed renewals mark the subscription past due with the retry date, and cancellations from HandyPay or the customer sync to the order.
@@ -101,3 +124,8 @@ The gateway uses the currency saved on each WooCommerce order. Amounts, checkout
 
 = 1.0.0 =
 * First public release: HandyPay payment gateway for WooCommerce (hosted checkout), block checkout support, native full/partial refunds from the WooCommerce order screen, and Caribbean local-bank settlement.
+
+== Upgrade Notice ==
+
+= 1.2.1 =
+Important security update. Fixes a fault that could mark an unpaid order as paid on some stores. Update HandyPay Payments to 1.2.1 as well.

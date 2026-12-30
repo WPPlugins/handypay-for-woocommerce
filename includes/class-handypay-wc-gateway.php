@@ -93,6 +93,47 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		return $client->is_configured() && parent::is_available();
 	}
 
+	/** Say so wherever customers see the name when no real money will move. */
+	public function get_title() {
+		$title = parent::get_title();
+		return handypay_wc_is_test_mode() ? self::test_title( $title ) : $title;
+	}
+
+	public function get_description() {
+		$description = parent::get_description();
+		return handypay_wc_is_test_mode() ? trim( self::test_description() . ' ' . $description ) : $description;
+	}
+
+	public static function test_title( $title ) {
+		/* translators: %s: payment method name */
+		return sprintf( __( '%s (TEST MODE)', 'handypay-for-woocommerce' ), $title );
+	}
+
+	public static function test_description() {
+		return __( 'This store is in test mode. No real payment is taken and nothing will be shipped.', 'handypay-for-woocommerce' );
+	}
+
+	/**
+	 * Every new checkout page uses part of the store's HandyPay allowance, and
+	 * one address must not be able to use it all up. Says so and returns true
+	 * when this visitor has to wait.
+	 */
+	private static function is_flooding() {
+		// Before 1.2.1 the limiter's timer started again with every attempt.
+		if ( ! class_exists( 'Handypay_Rate_Limit' ) || version_compare( HANDYPAY_VERSION, '1.2.1', '<' ) ) {
+			return false;
+		}
+		// Behind a proxy that hides the visitors, all of them share its private
+		// address. Counting them as one would close the checkout for everybody.
+		$remote = isset( $_SERVER['REMOTE_ADDR'] ) ? (string) $_SERVER['REMOTE_ADDR'] : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- validated on the next lines.
+		$ip     = (string) apply_filters( 'handypay_client_ip', $remote ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- HandyPay Payments' filter.
+		if ( ! filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) || Handypay_Rate_Limit::allow( 'wc_checkout', 30, 200 ) ) {
+			return false;
+		}
+		wc_add_notice( __( 'Too many payment attempts from your connection. Please wait a few minutes and try again.', 'handypay-for-woocommerce' ), 'error' );
+		return true;
+	}
+
 	/** Metadata every session carries so webhooks can find the order. */
 	private function session_metadata( WC_Order $order, $order_type ) {
 		return array(
@@ -100,7 +141,7 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			'source'         => 'woocommerce',
 			'order_ref'      => (string) $order->get_id(),
 			'order_type'     => $order_type,
-			'site_url'       => home_url( '/' ),
+			'site_url'       => Handypay_WC_Settlement::site_address(),
 			'plugin'         => 'handypay-for-woocommerce',
 			'plugin_version' => HANDYPAY_WC_VERSION,
 			'customer_email' => $order->get_billing_email(),
@@ -110,8 +151,11 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 
 	/** Show the shopper a clean notice for an API failure. */
 	private function fail( $resp, $prefix ) {
+		$data = is_wp_error( $resp ) ? $resp->get_error_data() : null;
 		if ( is_wp_error( $resp ) && 'handypay_suspended' === $resp->get_error_code() ) {
 			wc_add_notice( __( 'Payments are temporarily unavailable. Please try again later.', 'handypay-for-woocommerce' ), 'error' );
+		} elseif ( is_array( $data ) && 429 === (int) ( $data['status'] ?? 0 ) ) {
+			wc_add_notice( __( 'Checkout is busy right now. Please wait a minute and try again.', 'handypay-for-woocommerce' ), 'error' );
 		} elseif ( is_wp_error( $resp ) ) {
 			wc_add_notice( $prefix . ' ' . $resp->get_error_message(), 'error' );
 		} else {
@@ -140,18 +184,26 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		}
 
 		$return_url = add_query_arg( 'hp_return', '1', $this->get_return_url( $order ) );
-		$resp       = $client->create_payment_session(
-			array(
-				'amount_cents'   => $amount_cents,
-				'currency'       => $order->get_currency(),
-				'name'           => sprintf( /* translators: %s: order number */ __( 'Order %s', 'handypay-for-woocommerce' ), $order->get_order_number() ),
-				'quantity'       => 1,
-				'customer_email' => $order->get_billing_email(),
-				'success_url'    => $return_url,
-				'cancel_url'     => $order->get_cancel_order_url(),
-				'metadata'       => $this->session_metadata( $order, 'wc_order' ),
-			)
+		$args       = array(
+			'amount_cents'   => $amount_cents,
+			'currency'       => $order->get_currency(),
+			'name'           => sprintf( /* translators: %s: order number */ __( 'Order %s', 'handypay-for-woocommerce' ), $order->get_order_number() ),
+			'quantity'       => 1,
+			'customer_email' => $order->get_billing_email(),
+			'success_url'    => $return_url,
+			'cancel_url'     => $order->get_cancel_order_url(),
+			'metadata'       => $this->session_metadata( $order, 'wc_order' ),
 		);
+		$print      = self::fingerprint( $args );
+		$open_url   = Handypay_WC_Settlement::open_session_url( $order, $print );
+		if ( '' !== $open_url ) {
+			return $this->send_to_checkout( $order, $open_url, __( 'Awaiting HandyPay payment.', 'handypay-for-woocommerce' ) );
+		}
+
+		if ( self::is_flooding() ) {
+			return array( 'result' => 'failure' );
+		}
+		$resp = $client->create_payment_session( $args );
 		if ( is_wp_error( $resp ) ) {
 			return $this->fail( $resp, __( 'Payment could not be started:', 'handypay-for-woocommerce' ) );
 		}
@@ -163,12 +215,35 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		}
 
 		if ( $session_id ) {
-			$order->update_meta_data( '_handypay_session', $session_id );
-			// Which world minted the session; test orders must never read as revenue.
-			$order->update_meta_data( '_handypay_livemode', Handypay_Settings::is_test_mode() ? '0' : '1' );
+			Handypay_WC_Settlement::remember_session( $order, $session_id, self::session_details( $amount_cents, $checkout_url, $print ) );
 			$order->save();
 		}
-		$order->update_status( 'pending', __( 'Awaiting HandyPay payment.', 'handypay-for-woocommerce' ) );
+		return $this->send_to_checkout( $order, $checkout_url, __( 'Awaiting HandyPay payment.', 'handypay-for-woocommerce' ) );
+	}
+
+	/** What to remember about a checkout page we opened. */
+	private static function session_details( $amount_cents, $checkout_url, $print ) {
+		return array(
+			'amount' => $amount_cents,
+			// Which world minted the session; test orders must never read as revenue.
+			'live'   => handypay_wc_is_test_mode() ? 0 : 1,
+			'url'    => $checkout_url,
+			'print'  => $print,
+		);
+	}
+
+	/**
+	 * Identifies what a checkout page charges, to whom, on which account. The
+	 * cancel link and metadata change on every try without changing the payment.
+	 */
+	private static function fingerprint( array $args ) {
+		unset( $args['cancel_url'], $args['metadata'] );
+		$account = method_exists( 'Handypay_Settings', 'active_api_key' ) ? Handypay_Settings::active_api_key() : '';
+		return wp_hash( wp_json_encode( $args ) . '|' . $account );
+	}
+
+	private function send_to_checkout( WC_Order $order, $checkout_url, $note ) {
+		$order->update_status( 'pending', $note );
 		WC()->cart->empty_cart();
 
 		return array(
@@ -188,7 +263,7 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 	 * only. The pieces always add up to the WooCommerce order total, so the
 	 * order and the charge agree to the cent.
 	 *
-	 * @return array{recurring_cents:int,setup_items:array,trial_days:int}
+	 * @return array{recurring_cents:int,setup_items:array,trial_days:int,today_cents:int}
 	 */
 	public static function subscription_amounts( WC_Order $order, array $line ) {
 		$item    = $line['item'];
@@ -234,14 +309,17 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			);
 		}
 		if ( $shipping > 0 ) {
-			if ( $config['ship_once'] ) {
+			if ( ! $config['ship_once'] ) {
+				$recurring_cents += self::cents( $shipping );
+			}
+			// During a trial the recurring part is not charged today, so today's
+			// delivery has to be billed on its own even when shipping recurs.
+			if ( $config['ship_once'] || $config['trial_days'] > 0 ) {
 				$setup_items[] = array(
 					'name'         => __( 'Shipping', 'handypay-for-woocommerce' ),
 					'amount_cents' => self::cents( $shipping ),
 					'quantity'     => 1,
 				);
-			} else {
-				$recurring_cents += self::cents( $shipping );
 			}
 		}
 		if ( $fees > 0 ) {
@@ -256,6 +334,7 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			'recurring_cents' => $recurring_cents,
 			'setup_items'     => $setup_items,
 			'trial_days'      => (int) $config['trial_days'],
+			'today_cents'     => ( $config['trial_days'] > 0 ? 0 : $recurring_cents ) + array_sum( array_column( $setup_items, 'amount_cents' ) ),
 		);
 	}
 
@@ -268,9 +347,22 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			return array( 'result' => 'failure' );
 		}
 
+		if ( ! Handypay_WC_Product::coupons_allowed() && $order->get_coupon_codes() ) {
+			wc_add_notice( Handypay_WC_Product::coupon_message(), 'error' );
+			return array( 'result' => 'failure' );
+		}
+
 		$amounts = self::subscription_amounts( $order, $line );
 		if ( $amounts['recurring_cents'] <= 0 ) {
 			wc_add_notice( __( 'This subscription has no recurring price. Please contact the store.', 'handypay-for-woocommerce' ), 'error' );
+			return array( 'result' => 'failure' );
+		}
+
+		// The pieces must add up to the order total, give or take rounding.
+		// Store credit and other negative fees cannot be passed on, and the
+		// customer must not be charged more than the total they agreed to.
+		if ( abs( $amounts['today_cents'] - self::cents( $order->get_total() ) ) > 2 * pow( 10, max( 0, 2 - wc_get_price_decimals() ) ) ) {
+			wc_add_notice( __( 'This subscription cannot be combined with a discount, credit or extra fee. Please remove it and try again, or contact the store.', 'handypay-for-woocommerce' ), 'error' );
 			return array( 'result' => 'failure' );
 		}
 
@@ -304,7 +396,7 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		// receipts and the manage page all show one customer.
 		if ( $order->get_customer_id() ) {
 			$previous = Handypay_WC_Subscription::for_customer( $order->get_customer_id() );
-			$want_live = ! Handypay_Settings::is_test_mode();
+			$want_live = ! handypay_wc_is_test_mode();
 			foreach ( $previous as $prev ) {
 				$cus       = (string) $prev->get_meta( Handypay_WC_Subscription::META_CUSTOMER );
 				$prev_live = '0' !== (string) $prev->get_meta( '_handypay_livemode' );
@@ -315,6 +407,15 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			}
 		}
 
+		$print    = self::fingerprint( $args );
+		$open_url = Handypay_WC_Settlement::open_session_url( $order, $print );
+		if ( '' !== $open_url ) {
+			return $this->send_to_checkout( $order, $open_url, __( 'Awaiting HandyPay subscription signup.', 'handypay-for-woocommerce' ) );
+		}
+
+		if ( self::is_flooding() ) {
+			return array( 'result' => 'failure' );
+		}
 		$resp = $client->create_subscription_session( $args );
 		if ( is_wp_error( $resp ) ) {
 			return $this->fail( $resp, __( 'Subscription could not be started:', 'handypay-for-woocommerce' ) );
@@ -326,23 +427,18 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			return $this->fail( null, __( 'Subscription could not be started.', 'handypay-for-woocommerce' ) );
 		}
 
+		$details = self::session_details( $amounts['today_cents'], $checkout_url, $print );
 		if ( $session_id ) {
-			$order->update_meta_data( '_handypay_session', $session_id );
+			Handypay_WC_Settlement::remember_session( $order, $session_id, $details );
 		}
-		$order->update_meta_data( '_handypay_livemode', Handypay_Settings::is_test_mode() ? '0' : '1' );
+		$order->update_meta_data( '_handypay_livemode', (string) $details['live'] );
 		$order->update_meta_data( '_handypay_subscription', 'yes' );
 		$order->update_meta_data( Handypay_WC_Subscription::META_PRODUCT, (string) Handypay_WC_Product::parent_id( $product ) );
 		$order->update_meta_data( '_handypay_subscription_recurring', (string) round( $amounts['recurring_cents'] / 100, wc_get_price_decimals() ) );
 		$order->update_meta_data( '_handypay_subscription_trial_days', (string) $amounts['trial_days'] );
 		$order->update_meta_data( '_handypay_subscription_ship_once', $config['ship_once'] ? 'yes' : 'no' );
 		$order->save();
-		$order->update_status( 'pending', __( 'Awaiting HandyPay subscription signup.', 'handypay-for-woocommerce' ) );
-		WC()->cart->empty_cart();
-
-		return array(
-			'result'   => 'success',
-			'redirect' => $checkout_url,
-		);
+		return $this->send_to_checkout( $order, $checkout_url, __( 'Awaiting HandyPay subscription signup.', 'handypay-for-woocommerce' ) );
 	}
 
 	/** On the order-received page, verify the session and complete if paid. */
@@ -355,10 +451,23 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		if ( ! $session_id ) {
 			return;
 		}
-		$needs_sub = 'yes' === $order->get_meta( '_handypay_subscription' ) && ! $order->get_meta( Handypay_WC_Subscription::META_ID );
-		if ( $order->is_paid() && ! $needs_sub ) {
+		// Only an order still waiting for its payment may be completed here. One
+		// that was paid before and is now disputed, on hold or cancelled must
+		// not go back to Processing because the customer reloads this page. An
+		// order cancelled before it was paid (WooCommerce does so after an hour)
+		// is still looked at: a late payment puts it on hold for the merchant.
+		$late      = $order->has_status( 'cancelled' ) && ! $order->get_date_paid();
+		$needs_sub = $order->is_paid() && 'yes' === $order->get_meta( '_handypay_subscription' ) && ! $order->get_meta( Handypay_WC_Subscription::META_ID );
+		if ( ! Handypay_WC_Settlement::is_payable( $order ) && ! $needs_sub && ! $late ) {
 			return;
 		}
+		// Reloading the page must not spend the store's API allowance.
+		$checked = 'handypay_wc_chk_' . $order->get_id();
+		if ( get_transient( $checked ) ) {
+			return;
+		}
+		set_transient( $checked, 1, 15 );
+
 		$client = new Handypay_Api_Client();
 		$resp   = $client->get_payment_session( $session_id );
 		if ( is_wp_error( $resp ) ) {
@@ -387,14 +496,18 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 				)
 			);
 		}
-		if ( $order->is_paid() ) {
-			return;
-		}
-		$order->payment_complete( $session_id );
-		$order->add_order_note(
-			'0' === (string) $order->get_meta( '_handypay_livemode' )
-				? __( 'TEST payment confirmed by HandyPay on return. No real money moved.', 'handypay-for-woocommerce' )
-				: __( 'Payment confirmed by HandyPay on return.', 'handypay-for-woocommerce' )
+		$live = '0' !== (string) $order->get_meta( '_handypay_livemode' );
+		Handypay_WC_Settlement::settle(
+			$order->get_id(),
+			array(
+				'session'  => (string) $session_id,
+				'amount'   => isset( $resp['amount_total'] ) && is_numeric( $resp['amount_total'] ) ? (int) $resp['amount_total'] : null,
+				'currency' => (string) ( $resp['currency'] ?? '' ),
+				'live'     => $live ? 1 : 0,
+				'note'     => $live
+					? __( 'Payment confirmed by HandyPay on return.', 'handypay-for-woocommerce' )
+					: __( 'TEST payment confirmed by HandyPay on return. No real money moved.', 'handypay-for-woocommerce' ),
+			)
 		);
 	}
 
@@ -422,10 +535,23 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 			return new WP_Error( 'handypay_refund', __( 'No HandyPay payment is stored for this order.', 'handypay-for-woocommerce' ) );
 		}
 
+		// WooCommerce lets a merchant refund 0.00 to put stock back. Without
+		// an amount HandyPay refunds everything, so nothing may be sent.
+		$amount_cents = is_numeric( $amount ) ? self::cents( $amount ) : null;
+		if ( 0 === $amount_cents ) {
+			return true;
+		}
+		if ( null !== $amount_cents && $amount_cents < 0 ) {
+			return new WP_Error( 'handypay_refund', __( 'Enter a refund amount above zero.', 'handypay-for-woocommerce' ) );
+		}
+
 		$client = new Handypay_Api_Client();
 		$args   = array(
-			'amount_cents' => $amount ? (int) round( (float) $amount * 100 ) : 0,
-			'reason'       => $reason,
+			'amount_cents'    => (int) $amount_cents,
+			'reason'          => $reason,
+			// The same for a second click on the same refund, so that HandyPay can
+			// tell it from a new one. Its API does not look at this yet.
+			'idempotency_key' => 'wc-refund-' . md5( implode( '|', array( Handypay_WC_Settlement::site_address(), $order->get_id(), $session_id, $payment_intent, (int) $amount_cents, count( $order->get_refunds() ) ) ) ),
 		);
 		if ( $session_id ) {
 			$args['session_id'] = $session_id;

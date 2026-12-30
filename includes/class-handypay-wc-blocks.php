@@ -44,9 +44,15 @@ final class Handypay_WC_Blocks extends AbstractPaymentMethodType {
 	}
 
 	public function get_payment_method_data() {
+		$title       = $this->settings['title'] ?? __( 'Card / HandyPay', 'handypay-for-woocommerce');
+		$description = $this->settings['description'] ?? '';
+		if ( handypay_wc_is_test_mode() ) {
+			$title       = Handypay_WC_Gateway::test_title( $title );
+			$description = trim( Handypay_WC_Gateway::test_description() . ' ' . $description );
+		}
 		return array(
-			'title'       => $this->settings['title'] ?? __( 'Card / HandyPay', 'handypay-for-woocommerce'),
-			'description' => $this->settings['description'] ?? '',
+			'title'       => $title,
+			'description' => $description,
 			'supports'    => array( 'products' ),
 		);
 	}

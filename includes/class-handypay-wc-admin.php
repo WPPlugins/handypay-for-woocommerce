@@ -15,6 +15,10 @@ class Handypay_WC_Admin {
 
 	const PAGE   = 'handypay-wc-subscriptions';
 	const ACTION = 'handypay_wc_sub_action';
+	const REVIEW_ACTION = 'handypay_wc_order_reviewed';
+
+	/** Forms to print after WooCommerce's own order form, keyed by form id. */
+	private static $detached_forms = array();
 
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ), 60 );
@@ -22,6 +26,13 @@ class Handypay_WC_Admin {
 		add_action( 'admin_post_' . self::ACTION, array( __CLASS__, 'handle_action' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'notices' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'styles' ) );
+		add_action( 'admin_footer', array( __CLASS__, 'print_detached_forms' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'review_notice' ) );
+		add_action( 'admin_post_' . self::REVIEW_ACTION, array( __CLASS__, 'handle_reviewed' ) );
+		// TEST label in the order list, for both kinds of order storage.
+		add_action( 'manage_shop_order_posts_custom_column', array( __CLASS__, 'order_list_label' ), 20, 2 );
+		add_action( 'manage_woocommerce_page_wc-orders_custom_column', array( __CLASS__, 'order_list_label' ), 20, 2 );
+		Handypay_WC_Order_Check::init();
 	}
 
 	public static function menu() {
@@ -37,7 +48,7 @@ class Handypay_WC_Admin {
 
 	public static function styles( $hook ) {
 		$screen = get_current_screen();
-		$is_order = $screen && in_array( $screen->id, array( 'shop_order', 'woocommerce_page_wc-orders' ), true );
+		$is_order = $screen && in_array( $screen->id, array( 'shop_order', 'edit-shop_order', 'woocommerce_page_wc-orders' ), true );
 		if ( false === strpos( (string) $hook, self::PAGE ) && ! $is_order ) {
 			return;
 		}
@@ -57,20 +68,36 @@ class Handypay_WC_Admin {
 		return '<span class="hpwc-pill hpwc-pill--' . esc_attr( $status ) . '">' . esc_html( Handypay_WC_Subscription::status_label( $status ) ) . '</span>';
 	}
 
-	/** One action button as its own nonce-protected form. */
-	private static function action_form( $order_id, $action, $label, $confirm = '', $primary = false ) {
+	/**
+	 * One action button as its own nonce-protected form.
+	 *
+	 * The order screen is itself one big form, and a form inside a form breaks
+	 * saving the order. There ($detached) only the button is printed in place;
+	 * its form follows at the end of the page and the button points to it.
+	 */
+	private static function action_form( $order_id, $action, $label, $confirm = '', $primary = false, $detached = false ) {
 		$onclick = $confirm ? ' onclick="return confirm(' . esc_attr( wp_json_encode( $confirm ) ) . ')"' : '';
-		return '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">'
+		$form_id = 'hpwc-' . $action . '-' . (int) $order_id;
+		$form    = '<form method="post" id="' . esc_attr( $form_id ) . '" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '">'
 			. '<input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '">'
 			. '<input type="hidden" name="order_id" value="' . (int) $order_id . '">'
 			. '<input type="hidden" name="sub_action" value="' . esc_attr( $action ) . '">'
 			. '<input type="hidden" name="_wp_http_referer" value="' . esc_attr( wp_unslash( $_SERVER['REQUEST_URI'] ?? '' ) ) . '">' // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-			. wp_nonce_field( self::ACTION . '_' . $order_id, '_wpnonce', true, false )
-			. '<button type="submit" class="button' . ( $primary ? ' button-primary' : '' ) . '"' . $onclick . '>' . esc_html( $label ) . '</button></form>';
+			. wp_nonce_field( self::ACTION . '_' . $order_id, '_wpnonce', false, false );
+		$button  = '<button type="submit" form="' . esc_attr( $form_id ) . '" class="button' . ( $primary ? ' button-primary' : '' ) . '"' . $onclick . '>' . esc_html( $label ) . '</button>';
+		if ( $detached ) {
+			self::$detached_forms[ $form_id ] = $form . '</form>';
+			return $button . ' ';
+		}
+		return $form . $button . '</form>';
+	}
+
+	public static function print_detached_forms() {
+		echo implode( '', self::$detached_forms ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in action_form().
 	}
 
 	/** The action buttons that make sense for a record. */
-	public static function actions_html( array $record ) {
+	public static function actions_html( array $record, $detached = false ) {
 		$order_id = $record['order']->get_id();
 		if ( ! $record['id'] ) {
 			return '<span class="description">' . esc_html__( 'Awaiting signup at HandyPay.', 'handypay-for-woocommerce' ) . '</span>';
@@ -81,16 +108,16 @@ class Handypay_WC_Admin {
 		$html = '<div class="hpwc-actions">';
 		$open = ! in_array( $record['status'], array( 'canceled', 'incomplete_expired' ), true );
 		if ( $open && ! $record['cancel_at_period_end'] ) {
-			$html .= self::action_form( $order_id, 'cancel', __( 'Cancel at period end', 'handypay-for-woocommerce' ), __( 'Stop this subscription at the end of the current period?', 'handypay-for-woocommerce' ) );
+			$html .= self::action_form( $order_id, 'cancel', __( 'Cancel at period end', 'handypay-for-woocommerce' ), __( 'Stop this subscription at the end of the current period?', 'handypay-for-woocommerce' ), false, $detached );
 		}
 		if ( $open && $record['cancel_at_period_end'] ) {
-			$html .= self::action_form( $order_id, 'resume', __( 'Resume', 'handypay-for-woocommerce' ), '', true );
+			$html .= self::action_form( $order_id, 'resume', __( 'Resume', 'handypay-for-woocommerce' ), '', true, $detached );
 		}
 		if ( $open ) {
-			$html .= self::action_form( $order_id, 'cancel_now', __( 'Cancel now', 'handypay-for-woocommerce' ), __( 'End this subscription immediately? The customer loses access right away and nothing further is billed.', 'handypay-for-woocommerce' ) );
-			$html .= self::action_form( $order_id, 'manage', __( 'Customer manage page', 'handypay-for-woocommerce' ) );
+			$html .= self::action_form( $order_id, 'cancel_now', __( 'Cancel now', 'handypay-for-woocommerce' ), __( 'End this subscription immediately? The customer loses access right away and nothing further is billed.', 'handypay-for-woocommerce' ), false, $detached );
+			$html .= self::action_form( $order_id, 'manage', __( 'Customer manage page', 'handypay-for-woocommerce' ), '', false, $detached );
 		}
-		$html .= self::action_form( $order_id, 'sync', __( 'Sync', 'handypay-for-woocommerce' ) );
+		$html .= self::action_form( $order_id, 'sync', __( 'Sync', 'handypay-for-woocommerce' ), '', false, $detached );
 		return $html . '</div>';
 	}
 
@@ -114,6 +141,15 @@ class Handypay_WC_Admin {
 		?>
 		<div class="wrap">
 			<h1 class="wp-heading-inline"><?php esc_html_e( 'HandyPay Subscriptions', 'handypay-for-woocommerce' ); ?></h1>
+			<?php
+			// HandyPay Payments frames this screen and takes notices off it, so
+			// the result of a button press has to be shown here.
+			if ( ! has_action( 'admin_notices', array( __CLASS__, 'notices' ) ) ) {
+				self::notices();
+				self::review_notice();
+				Handypay_WC_Order_Check::notice();
+			}
+			?>
 			<p class="description"><?php esc_html_e( 'Recurring orders billed by HandyPay. Renewals appear as their own orders linked to the signup order; customers manage their card and cancel from My Account.', 'handypay-for-woocommerce' ); ?></p>
 			<ul class="subsubsub">
 				<?php $i = 0; foreach ( $filters as $key => $label ) : $i++; ?>
@@ -144,7 +180,7 @@ class Handypay_WC_Admin {
 						<td><?php echo esc_html( $r['product_name'] ); ?><?php if ( $r['recurring'] > 0 ) : ?><br><span class="hpwc-sub"><?php echo wp_kses_post( wc_price( $r['recurring'], array( 'currency' => $r['currency'] ) ) . ' ' . esc_html( $r['interval_label'] ) ); ?></span><?php endif; ?></td>
 						<td><?php echo wp_kses_post( self::pill( $r['status'] ) ); ?><?php if ( $r['cancel_at_period_end'] ) : ?><br><span class="hpwc-sub"><?php esc_html_e( 'Ends at period end', 'handypay-for-woocommerce' ); ?></span><?php endif; ?></td>
 						<td><?php echo $r['period_end'] ? esc_html( wp_date( get_option( 'date_format' ), $r['period_end'] ) ) : '—'; ?></td>
-						<td><?php echo wp_kses_post( self::actions_html( $r ) ); ?></td>
+						<td><?php echo self::actions_html( $r ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped where it is built; wp_kses_post() would strip the forms. ?></td>
 					</tr>
 				<?php endforeach; ?>
 				</tbody>
@@ -210,7 +246,7 @@ class Handypay_WC_Admin {
 			/* translators: %s: date */
 			echo '<p>' . esc_html( sprintf( __( 'Current period ends %s', 'handypay-for-woocommerce' ), wp_date( get_option( 'date_format' ), $r['period_end'] ) ) ) . '</p>';
 		}
-		echo wp_kses_post( self::actions_html( $r ) );
+		echo self::actions_html( $r, true ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped where it is built; wp_kses_post() would strip the buttons.
 		echo '<p><a href="' . esc_url( admin_url( 'admin.php?page=' . self::PAGE ) ) . '">' . esc_html__( 'All subscriptions', 'handypay-for-woocommerce' ) . '</a></p></div>';
 	}
 
@@ -290,6 +326,52 @@ class Handypay_WC_Admin {
 		}
 		$order->add_order_note( sprintf( $note, $actor ) );
 		return $ok;
+	}
+
+	/** Mark orders paid in test mode, so nobody ships them. */
+	public static function order_list_label( $column, $order_or_id ) {
+		if ( 'order_number' !== $column ) {
+			return;
+		}
+		$order = $order_or_id instanceof WC_Order ? $order_or_id : wc_get_order( $order_or_id );
+		if ( $order instanceof WC_Order && '0' === (string) $order->get_meta( '_handypay_livemode' ) ) {
+			echo ' <span class="hpwc-pill hpwc-pill--test">' . esc_html__( 'TEST', 'handypay-for-woocommerce' ) . '</span>';
+		}
+	}
+
+	/** Orders where money and order do not agree, until someone has looked. */
+	public static function review_notice() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		$orders = Handypay_WC_Settlement::orders_to_review();
+		if ( ! $orders ) {
+			return;
+		}
+		echo '<div class="notice notice-error"><p><strong>' . esc_html__( 'HandyPay: these orders need your attention', 'handypay-for-woocommerce' ) . '</strong></p>';
+		foreach ( array_slice( $orders, 0, 5, true ) as $order_id => $reason ) {
+			$order = wc_get_order( $order_id );
+			$name  = $order ? '#' . $order->get_order_number() : '#' . (int) $order_id;
+			$url   = wp_nonce_url( admin_url( 'admin-post.php?action=' . self::REVIEW_ACTION . '&order_id=' . (int) $order_id ), self::REVIEW_ACTION . '_' . (int) $order_id );
+			echo '<p>' . ( $order ? '<a href="' . esc_url( $order->get_edit_order_url() ) . '"><strong>' . esc_html( $name ) . '</strong></a>' : '<strong>' . esc_html( $name ) . '</strong>' )
+				. ' ' . esc_html( $reason ) . ' <a href="' . esc_url( $url ) . '">' . esc_html__( 'Done, hide this', 'handypay-for-woocommerce' ) . '</a></p>';
+		}
+		if ( count( $orders ) > 5 ) {
+			/* translators: %d: number of further orders */
+			echo '<p>' . esc_html( sprintf( _n( 'And %d more order.', 'And %d more orders.', count( $orders ) - 5, 'handypay-for-woocommerce' ), count( $orders ) - 5 ) ) . '</p>';
+		}
+		echo '</div>';
+	}
+
+	public static function handle_reviewed() {
+		$order_id = isset( $_GET['order_id'] ) ? (int) $_GET['order_id'] : 0;
+		check_admin_referer( self::REVIEW_ACTION . '_' . $order_id );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( esc_html__( 'You are not allowed to do this.', 'handypay-for-woocommerce' ) );
+		}
+		Handypay_WC_Settlement::clear_review( $order_id );
+		wp_safe_redirect( wp_get_referer() ? wp_get_referer() : admin_url() );
+		exit;
 	}
 
 	public static function notices() {

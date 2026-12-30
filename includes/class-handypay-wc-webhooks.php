@@ -44,7 +44,9 @@ class Handypay_WC_Webhooks {
 				break;
 			case 'charge.refunded':
 				$order = self::resolve_order( $data, (int) $livemode );
-				if ( $order ) {
+				if ( $order && Handypay_WC_Settlement::is_other_payment( $order, self::id_of( $data['payment_intent'] ?? null ) ) ) {
+					$order->add_order_note( __( 'HandyPay refunded an extra payment made for this order. The order itself is still paid.', 'handypay-for-woocommerce' ) );
+				} elseif ( $order ) {
 					self::sync_refund( $order, $data );
 				}
 				break;
@@ -103,31 +105,46 @@ class Handypay_WC_Webhooks {
 
 	/**
 	 * Does the event's world match the order's? Orders minted before test
-	 * mode existed carry no flag and are live.
+	 * mode existed carry no flag and are live. A checkout page we opened for
+	 * the order keeps the mode it was opened in, even if the store has been
+	 * switched since.
 	 */
-	public static function livemode_matches( WC_Order $order, $livemode ) {
-		$order_live = '0' === (string) $order->get_meta( '_handypay_livemode' ) ? 0 : 1;
+	public static function livemode_matches( WC_Order $order, $livemode, $session_id = '' ) {
+		$session    = Handypay_WC_Settlement::sessions( $order )[ $session_id ] ?? null;
+		$order_live = $session ? (int) $session['live'] : ( '0' === (string) $order->get_meta( '_handypay_livemode' ) ? 0 : 1 );
 		return $order_live === (int) $livemode;
 	}
 
 	/**
 	 * The WooCommerce order an event is about: by metadata first, then by the
 	 * PaymentIntent we stored (renewal orders, refunds of renewals). Returns
-	 * null for events that are not ours or belong to the other mode.
+	 * null for events that are not ours, belong to another site on the same
+	 * HandyPay account, or belong to the other mode.
+	 *
+	 * @param array  $data       Event payload.
+	 * @param int    $livemode   1 = live, 0 = test.
+	 * @param string $session_id Checkout session the event names, if any.
 	 */
-	public static function resolve_order( array $data, $livemode ) {
-		$order    = null;
-		$order_id = self::order_id_from_metadata( self::payload_metadata( $data ) );
+	public static function resolve_order( array $data, $livemode, $session_id = '' ) {
+		$meta     = self::payload_metadata( $data );
+		$order_id = self::order_id_from_metadata( $meta );
+		$pi       = self::id_of( $data['payment_intent'] ?? ( $data['object']['payment_intent'] ?? null ) );
 		if ( $order_id ) {
-			$order = wc_get_order( $order_id );
-		}
-		if ( ! $order ) {
-			$pi = self::id_of( $data['payment_intent'] ?? ( $data['object']['payment_intent'] ?? null ) );
-			if ( $pi ) {
-				$order = Handypay_WC_Subscription::find_order_by_payment_intent( $pi );
+			$order  = wc_get_order( $order_id );
+			$own_pi = $order instanceof WC_Order ? (string) $order->get_meta( Handypay_WC_Subscription::META_PI ) : '';
+			$ours   = $order instanceof WC_Order && (
+				Handypay_WC_Settlement::knows_session( $order, $session_id )
+				|| ( '' !== $pi && $pi === $own_pi )
+				// An order paid by another payment needs a site that matches exactly.
+				|| Handypay_WC_Settlement::is_from_this_store( $order, $meta, '' !== $pi && '' !== $own_pi )
+			);
+			if ( ! $ours ) {
+				return null;
 			}
+		} else {
+			$order = Handypay_WC_Subscription::find_order_by_payment_intent( $pi );
 		}
-		if ( ! $order || ! self::livemode_matches( $order, $livemode ) ) {
+		if ( ! $order || ! self::livemode_matches( $order, $livemode, $session_id ) ) {
 			return null;
 		}
 		return $order;
@@ -136,24 +153,16 @@ class Handypay_WC_Webhooks {
 	// ── Payments ────────────────────────────────────────────────────────────
 
 	private static function on_paid( $type, array $data, $livemode ) {
-		$order = self::resolve_order( $data, $livemode );
+		$is_session = 0 === strpos( $type, 'checkout.session.' );
+		$session_id = $is_session ? (string) ( $data['id'] ?? '' ) : '';
+		$order      = self::resolve_order( $data, $livemode, $session_id );
 		if ( ! $order ) {
 			return;
 		}
 
-		$is_session = 0 === strpos( $type, 'checkout.session.' );
-		$pi         = self::id_of( $data['payment_intent'] ?? null );
-		if ( ! $is_session && 'payment_intent.succeeded' === $type ) {
-			$pi = (string) ( $data['id'] ?? '' );
-		}
-		if ( $pi && ! $order->get_meta( Handypay_WC_Subscription::META_PI ) ) {
-			$order->update_meta_data( Handypay_WC_Subscription::META_PI, $pi );
-			$order->save();
-		}
-
 		// Subscription signup: remember the subscription as soon as we see it.
 		$sub_id = $is_session ? self::id_of( $data['subscription'] ?? null ) : '';
-		if ( $sub_id ) {
+		if ( $sub_id && 'yes' === $order->get_meta( '_handypay_subscription' ) ) {
 			$trial = (int) $order->get_meta( '_handypay_subscription_trial_days' ) > 0;
 			Handypay_WC_Subscription::attach(
 				$order,
@@ -165,36 +174,64 @@ class Handypay_WC_Webhooks {
 			);
 		}
 
-		if ( $order->is_paid() ) {
-			return;
-		}
 		// Delayed-notification methods complete the session before money
 		// moves; only async_payment_succeeded may settle those.
 		if ( 'checkout.session.completed' === $type && 'unpaid' === (string) ( $data['payment_status'] ?? '' ) ) {
 			return;
 		}
 
-		$txn = (string) ( $order->get_meta( '_handypay_session' ) ?: ( $pi ?: ( $data['id'] ?? '' ) ) );
-		$order->payment_complete( $txn );
-		$order->add_order_note(
-			0 === $livemode
-				? __( 'TEST payment confirmed by HandyPay webhook. No real money moved.', 'handypay-for-woocommerce' )
-				: __( 'Payment confirmed by HandyPay webhook.', 'handypay-for-woocommerce' )
+		$amount = $is_session ? ( $data['amount_total'] ?? null ) : ( $data['amount_received'] ?? ( $data['amount'] ?? null ) );
+		Handypay_WC_Settlement::settle(
+			$order->get_id(),
+			array(
+				'session'        => $session_id,
+				'payment_intent' => $is_session ? self::id_of( $data['payment_intent'] ?? null ) : (string) ( $data['id'] ?? '' ),
+				'amount'         => is_numeric( $amount ) ? (int) $amount : null,
+				'currency'       => (string) ( $data['currency'] ?? '' ),
+				'live'           => $livemode,
+				'note'           => 0 === $livemode
+					? __( 'TEST payment confirmed by HandyPay webhook. No real money moved.', 'handypay-for-woocommerce' )
+					: __( 'Payment confirmed by HandyPay webhook.', 'handypay-for-woocommerce' ),
+			)
 		);
 	}
 
+	/** Is the order still waiting for HandyPay, rather than for another payment method? */
+	private static function awaits_handypay( WC_Order $order ) {
+		return in_array( $order->get_payment_method(), array( 'handypay', '' ), true )
+			&& ! $order->get_date_paid()
+			&& $order->has_status( array( 'pending', 'failed' ) );
+	}
+
 	private static function on_expired( array $data, $livemode ) {
-		$order = self::resolve_order( $data, $livemode );
-		if ( ! $order || $order->is_paid() || ! $order->has_status( array( 'pending', 'on-hold' ) ) ) {
+		$session_id = (string) ( $data['id'] ?? '' );
+		$order      = self::resolve_order( $data, $livemode, $session_id );
+		if ( ! $order ) {
+			return;
+		}
+		Handypay_WC_Settlement::close_session( $order, $session_id );
+		// Only the page the customer was last sent to decides; an older one
+		// running out says nothing about the order.
+		if ( ! self::awaits_handypay( $order ) || ! $order->has_status( 'pending' ) || $session_id !== (string) $order->get_meta( '_handypay_session' ) ) {
 			return;
 		}
 		$order->update_status( 'cancelled', __( 'HandyPay checkout expired before payment.', 'handypay-for-woocommerce' ) );
 	}
 
 	private static function on_failed( $type, array $data, $livemode ) {
-		$order = self::resolve_order( $data, $livemode );
-		if ( ! $order || $order->is_paid() ) {
+		$session_id = 0 === strpos( $type, 'checkout.session.' ) ? (string) ( $data['id'] ?? '' ) : '';
+		$order      = self::resolve_order( $data, $livemode, $session_id );
+		if ( ! $order ) {
 			return;
+		}
+		if ( '' !== $session_id ) {
+			Handypay_WC_Settlement::close_session( $order, $session_id ); // that page is finished; a retry needs a new one
+		}
+		if ( ! self::awaits_handypay( $order ) ) {
+			return;
+		}
+		if ( '' !== $session_id && $session_id !== (string) $order->get_meta( '_handypay_session' ) ) {
+			return; // an earlier checkout page of the same order
 		}
 		$reason = '';
 		if ( 'payment_intent.payment_failed' === $type ) {
@@ -236,17 +273,27 @@ class Handypay_WC_Webhooks {
 
 	// ── Subscriptions ───────────────────────────────────────────────────────
 
-	/** Signup order for a subscription payload: by stored id, else by metadata. */
+	/**
+	 * Signup order for a subscription payload. The metadata names the order
+	 * the subscription was bought with, so it goes first; the stored id is the
+	 * fallback. Either way it must be a subscription order of this store:
+	 * another store on the same account has the same order numbers.
+	 */
 	private static function subscription_order( $subscription_id, array $meta, $livemode ) {
-		$order = $subscription_id ? Handypay_WC_Subscription::find_order_by_subscription( $subscription_id ) : null;
-		if ( ! $order ) {
-			$order_id = self::order_id_from_metadata( $meta );
-			$order    = $order_id ? wc_get_order( $order_id ) : null;
+		$order_id = self::order_id_from_metadata( $meta );
+		$order    = $order_id ? wc_get_order( $order_id ) : null;
+		if ( ! $order instanceof WC_Order || ! self::is_signup_order( $order )
+			|| ( $subscription_id !== (string) $order->get_meta( Handypay_WC_Subscription::META_ID ) && ! Handypay_WC_Settlement::is_from_this_store( $order, $meta ) ) ) {
+			$order = Handypay_WC_Subscription::find_order_by_subscription( $subscription_id );
 		}
-		if ( ! $order || ! self::livemode_matches( $order, $livemode ) ) {
+		if ( ! $order || ! self::is_signup_order( $order ) || ! self::livemode_matches( $order, $livemode ) ) {
 			return null;
 		}
 		return $order;
+	}
+
+	private static function is_signup_order( WC_Order $order ) {
+		return 'yes' === $order->get_meta( '_handypay_subscription' ) && ! $order->get_meta( Handypay_WC_Subscription::META_RENEWAL_OF );
 	}
 
 	private static function on_subscription( $type, array $data, $livemode ) {
@@ -343,10 +390,15 @@ class Handypay_WC_Webhooks {
 					'payment_intent' => $pi ?: null,
 				)
 			);
-			if ( ! $order->is_paid() ) {
-				$order->payment_complete( $pi ?: (string) ( $data['id'] ?? '' ) );
-				$order->add_order_note( __( 'First subscription payment confirmed by HandyPay.', 'handypay-for-woocommerce' ) );
-			}
+			Handypay_WC_Settlement::settle(
+				$order->get_id(),
+				array(
+					'payment_intent' => $pi,
+					'reference'      => (string) ( $data['id'] ?? '' ),
+					'live'           => $livemode,
+					'note'           => __( 'First subscription payment confirmed by HandyPay.', 'handypay-for-woocommerce' ),
+				)
+			);
 			return;
 		}
 

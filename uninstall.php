@@ -17,6 +17,8 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 // The WooCommerce payment gateway stores its config under this option.
 delete_option( 'woocommerce_handypay_settings' );
 delete_option( 'handypay_wc_version' );
+delete_option( 'handypay_wc_orders_to_check' );
+delete_option( 'handypay_wc_order_check' );
 
 // Multisite: clean each site too.
 if ( is_multisite() ) {
@@ -28,6 +30,8 @@ if ( is_multisite() ) {
 		switch_to_blog( (int) $blog_id );
 		delete_option( 'woocommerce_handypay_settings' );
 		delete_option( 'handypay_wc_version' );
+		delete_option( 'handypay_wc_orders_to_check' );
+		delete_option( 'handypay_wc_order_check' );
 		restore_current_blog();
 	}
 }

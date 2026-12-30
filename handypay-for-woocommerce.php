@@ -3,7 +3,7 @@
  * Plugin Name:       HandyPay for WooCommerce
  * Plugin URI:        https://handypay.me
  * Description:       Accept one-time and subscription payments at WooCommerce checkout with HandyPay. Customers pay on HandyPay's secure hosted page. Requires the HandyPay Payments plugin.
- * Version:           1.2.0
+ * Version:           1.2.1
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * WC requires at least: 7.0
@@ -17,7 +17,9 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'HANDYPAY_WC_VERSION', '1.2.0' );
+define( 'HANDYPAY_WC_VERSION', '1.2.1' );
+/** Oldest HandyPay Payments this plugin can take payments with. */
+define( 'HANDYPAY_WC_MIN_PAYMENTS', '1.2.0' );
 define( 'HANDYPAY_WC_FILE', __FILE__ );
 define( 'HANDYPAY_WC_DIR', plugin_dir_path( __FILE__ ) );
 define( 'HANDYPAY_WC_URL', plugin_dir_url( __FILE__ ) );
@@ -48,6 +50,16 @@ add_action(
  */
 function handypay_wc_api_supports_subscriptions() {
 	return class_exists( 'Handypay_Api_Client' ) && method_exists( 'Handypay_Api_Client', 'get_subscription' );
+}
+
+/** Is the installed HandyPay Payments new enough to take payments with? */
+function handypay_wc_payments_is_current() {
+	return defined( 'HANDYPAY_VERSION' ) && version_compare( HANDYPAY_VERSION, HANDYPAY_WC_MIN_PAYMENTS, '>=' );
+}
+
+/** Test mode arrived in HandyPay Payments 1.2.0; anything older is always live. */
+function handypay_wc_is_test_mode() {
+	return class_exists( 'Handypay_Settings' ) && method_exists( 'Handypay_Settings', 'is_test_mode' ) && Handypay_Settings::is_test_mode();
 }
 
 /**
@@ -99,18 +111,44 @@ function handypay_wc_bootstrap() {
 
 	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-product.php';
 	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-subscription.php';
+	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-settlement.php';
 	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-webhooks.php';
 	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-access.php';
+	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-order-check.php';
 	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-admin.php';
 	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-my-account.php';
 	require_once HANDYPAY_WC_DIR . 'includes/class-handypay-wc-gateway.php';
 
 	Handypay_WC_Product::init();
+	Handypay_WC_Subscription::init();
 	Handypay_WC_Webhooks::init();
 	Handypay_WC_Access::init();
 	Handypay_WC_My_Account::init();
 	if ( is_admin() ) {
 		Handypay_WC_Admin::init();
+	}
+
+	// Updating only this plugin must not break checkout: with an older
+	// HandyPay Payments the payment method is not offered until that is updated.
+	if ( ! handypay_wc_payments_is_current() ) {
+		add_action(
+			'admin_notices',
+			function () {
+				if ( ! current_user_can( 'update_plugins' ) ) {
+					return;
+				}
+				echo '<div class="notice notice-error"><p><strong>' . esc_html__( 'HandyPay for WooCommerce', 'handypay-for-woocommerce' ) . '</strong>: '
+					. esc_html(
+						sprintf(
+							/* translators: %s: version number */
+							__( 'HandyPay is not offered at checkout until you update HandyPay Payments to %s or newer.', 'handypay-for-woocommerce' ),
+							HANDYPAY_WC_MIN_PAYMENTS
+						)
+					)
+					. ' <a href="' . esc_url( admin_url( 'plugins.php?plugin_status=upgrade' ) ) . '">' . esc_html__( 'Update now', 'handypay-for-woocommerce' ) . '</a></p></div>';
+			}
+		);
+		return;
 	}
 
 	// Register the gateway with WooCommerce.
@@ -169,6 +207,7 @@ function handypay_wc_bootstrap() {
 		add_action(
 			'init',
 			function () {
+				Handypay_WC_Order_Check::offer_after_upgrade( get_option( 'handypay_wc_version' ) );
 				flush_rewrite_rules();
 				update_option( 'handypay_wc_version', HANDYPAY_WC_VERSION, false );
 			},
@@ -182,7 +221,8 @@ register_activation_hook(
 	function () {
 		add_rewrite_endpoint( 'handypay-subscriptions', EP_ROOT | EP_PAGES );
 		flush_rewrite_rules();
-		update_option( 'handypay_wc_version', HANDYPAY_WC_VERSION, false );
+		// The version is written by the first page load, which still has to see
+		// which one the store comes from.
 	}
 );
 register_deactivation_hook( __FILE__, 'flush_rewrite_rules' );

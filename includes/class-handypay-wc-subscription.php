@@ -134,71 +134,118 @@ class Handypay_WC_Subscription {
 		return false;
 	}
 
-	/** Find the signup order for a HandyPay subscription id. */
-	public static function find_order_by_subscription( $subscription_id ) {
-		$subscription_id = (string) $subscription_id;
-		if ( '' === $subscription_id ) {
+	// ── Finding orders ──────────────────────────────────────────────────────
+
+	/** Private query variable carrying our filter to the older order storage. */
+	const QUERY_VAR = 'handypay_meta_query';
+
+	public static function init() {
+		add_filter( 'woocommerce_order_data_store_cpt_get_orders_query', array( __CLASS__, 'legacy_meta_query' ), 10, 2 );
+	}
+
+	/** True when WooCommerce keeps orders in its own tables rather than as posts. */
+	private static function uses_order_tables() {
+		return class_exists( '\Automattic\WooCommerce\Utilities\OrderUtil' )
+			&& \Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+	}
+
+	/** Does this store keep orders as posts, or did it before it was converted? */
+	public static function has_used_post_storage() {
+		return ! self::uses_order_tables() || (bool) get_posts( array( 'post_type' => 'shop_order', 'post_status' => 'any', 'numberposts' => 1, 'fields' => 'ids' ) );
+	}
+
+	/**
+	 * wc_get_orders() with a filter on order meta.
+	 *
+	 * The older order storage silently IGNORES 'meta_query' and then returns
+	 * the newest orders of the store, whatever was asked for. There the filter
+	 * has to be added to the underlying query through WooCommerce's own hook.
+	 */
+	private static function query_orders( array $args, array $meta ) {
+		$args['type'] = 'shop_order';
+		$args[ self::uses_order_tables() ? 'meta_query' : self::QUERY_VAR ] = $meta; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+		return wc_get_orders( $args );
+	}
+
+	/** Hooked on the older storage's query: apply the filter query_orders() asked for. */
+	public static function legacy_meta_query( $wp_query_args, $query_vars ) {
+		if ( ! empty( $query_vars[ self::QUERY_VAR ] ) ) {
+			unset( $wp_query_args[ self::QUERY_VAR ] );
+			$wp_query_args['meta_query']   = isset( $wp_query_args['meta_query'] ) ? (array) $wp_query_args['meta_query'] : array(); // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+			$wp_query_args['meta_query'][] = array_merge( array( 'relation' => 'AND' ), $query_vars[ self::QUERY_VAR ] );
+		}
+		return $wp_query_args;
+	}
+
+	/**
+	 * The order whose meta $key is exactly $value. The value is read back from
+	 * the order before it is returned: acting on the wrong order means giving
+	 * away goods, so a lookup that went wrong must find nothing.
+	 */
+	private static function find_by_meta( $key, $value, array $more = array() ) {
+		$value = (string) $value;
+		if ( '' === $value ) {
 			return null;
 		}
-		$orders = wc_get_orders(
-			array(
-				'limit'      => 1,
-				'type'       => 'shop_order',
-				'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-					array(
-						'key'   => self::META_ID,
-						'value' => $subscription_id,
-					),
-					array(
-						'key'     => self::META_RENEWAL_OF,
-						'compare' => 'NOT EXISTS',
-					),
-				),
-			)
+		$orders = self::query_orders(
+			array( 'limit' => 1 ),
+			array_merge( array( array( 'key' => $key, 'value' => $value ) ), $more )
 		);
-		return $orders ? $orders[0] : null;
+		$order = $orders ? reset( $orders ) : null;
+		return $order instanceof WC_Order && $value === (string) $order->get_meta( $key ) ? $order : null;
+	}
+
+	/** Find the signup order for a HandyPay subscription id. */
+	public static function find_order_by_subscription( $subscription_id ) {
+		$order = self::find_by_meta(
+			self::META_ID,
+			$subscription_id,
+			array( array( 'key' => self::META_RENEWAL_OF, 'compare' => 'NOT EXISTS' ) )
+		);
+		return $order && ! $order->get_meta( self::META_RENEWAL_OF ) ? $order : null;
 	}
 
 	/** Find any order (signup or renewal) that recorded this PaymentIntent. */
 	public static function find_order_by_payment_intent( $payment_intent ) {
-		$payment_intent = (string) $payment_intent;
-		if ( '' === $payment_intent ) {
-			return null;
-		}
-		$orders = wc_get_orders(
-			array(
-				'limit'      => 1,
-				'type'       => 'shop_order',
-				'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-					array(
-						'key'   => self::META_PI,
-						'value' => $payment_intent,
-					),
-				),
-			)
-		);
-		return $orders ? $orders[0] : null;
+		return self::find_by_meta( self::META_PI, $payment_intent );
 	}
 
 	/** The renewal order already created for an invoice, if any. */
 	public static function find_renewal_by_invoice( $invoice_id ) {
-		$invoice_id = (string) $invoice_id;
-		if ( '' === $invoice_id ) {
-			return null;
-		}
-		$orders = wc_get_orders(
-			array(
-				'limit'      => 1,
-				'type'       => 'shop_order',
-				'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+		return self::find_by_meta( self::META_INVOICE, $invoice_id );
+	}
+
+	/**
+	 * Orders since a date that 1.2.0 tied to a HandyPay payment or subscription,
+	 * oldest first, renewals left out. For the one-time check after 1.2.0.
+	 *
+	 * @return WC_Order[]
+	 */
+	public static function orders_with_payment_since( $date, $after_id, $limit ) {
+		$found = array();
+		$page  = 1;
+		do {
+			$orders = self::query_orders(
+				array( 'limit' => 100, 'page' => $page++, 'orderby' => 'ID', 'order' => 'ASC', 'date_created' => '>=' . $date ),
+				array(
 					array(
-						'key'   => self::META_INVOICE,
-						'value' => $invoice_id,
+						'relation' => 'OR',
+						array( 'key' => self::META_PI, 'compare' => 'EXISTS' ),
+						array( 'key' => self::META_ID, 'compare' => 'EXISTS' ),
 					),
-				),
-			)
-		);
-		return $orders ? $orders[0] : null;
+					array( 'key' => self::META_RENEWAL_OF, 'compare' => 'NOT EXISTS' ),
+				)
+			);
+			foreach ( $orders as $order ) {
+				if ( $order->get_id() > $after_id && ( $order->get_meta( self::META_PI ) || $order->get_meta( self::META_ID ) ) ) {
+					$found[] = $order;
+				}
+				if ( count( $found ) >= $limit ) {
+					return $found;
+				}
+			}
+		} while ( count( $orders ) === 100 );
+		return $found;
 	}
 
 	/** Signup orders carrying a subscription, newest first (admin list, My Account). */
@@ -208,7 +255,6 @@ class Handypay_WC_Subscription {
 			'page'     => 1,
 			'orderby'  => 'date',
 			'order'    => 'DESC',
-			'type'     => 'shop_order',
 			'paginate' => true,
 		);
 		$meta = array(
@@ -226,11 +272,9 @@ class Handypay_WC_Subscription {
 				'key'   => self::META_STATUS,
 				'value' => (string) $args['status'],
 			);
-			unset( $args['status'] );
 		}
-		$query = array_merge( $defaults, $args );
-		$query['meta_query'] = $meta; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-		return wc_get_orders( $query );
+		unset( $args['status'] );
+		return self::query_orders( array_merge( $defaults, $args ), $meta );
 	}
 
 	/** Subscriptions belonging to a customer (by user id, else billing email). */

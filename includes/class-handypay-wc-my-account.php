@@ -108,11 +108,11 @@ class Handypay_WC_My_Account {
 			echo '<td data-title="' . esc_attr__( 'Next payment', 'handypay-for-woocommerce' ) . '">' . ( $r['period_end'] && $open && ! $r['cancel_at_period_end'] ? esc_html( wp_date( get_option( 'date_format' ), $r['period_end'] ) ) : '—' ) . '</td>';
 			echo '<td data-title="' . esc_attr__( 'Actions', 'handypay-for-woocommerce' ) . '">';
 			if ( $open && handypay_wc_api_supports_subscriptions() ) {
-				echo wp_kses_post( self::button( $order->get_id(), 'manage', __( 'Update card', 'handypay-for-woocommerce' ) ) );
+				echo self::button( $order->get_id(), 'manage', __( 'Update card', 'handypay-for-woocommerce' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in button(); wp_kses_post() would strip the form.
 				if ( $r['cancel_at_period_end'] ) {
-					echo wp_kses_post( self::button( $order->get_id(), 'resume', __( 'Keep subscription', 'handypay-for-woocommerce' ) ) );
+					echo self::button( $order->get_id(), 'resume', __( 'Keep subscription', 'handypay-for-woocommerce' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in button(); wp_kses_post() would strip the form.
 				} else {
-					echo wp_kses_post( self::button( $order->get_id(), 'cancel', __( 'Cancel', 'handypay-for-woocommerce' ), __( 'Cancel this subscription? You keep access until the end of the period you already paid for.', 'handypay-for-woocommerce' ) ) );
+					echo self::button( $order->get_id(), 'cancel', __( 'Cancel', 'handypay-for-woocommerce' ), __( 'Cancel this subscription? You keep access until the end of the period you already paid for.', 'handypay-for-woocommerce' ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in button().
 				}
 			} elseif ( ! $open ) {
 				echo '<small>' . esc_html__( 'No longer active', 'handypay-for-woocommerce' ) . '</small>';
