@@ -5,7 +5,7 @@ Requires at least: 6.2
 Tested up to: 7.0
 Requires PHP: 7.4
 Requires Plugins: woocommerce, handypay-payments
-Stable tag: 1.2.1
+Stable tag: 1.3.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -76,7 +76,19 @@ Open the order in **WooCommerce → Orders**, click **Refund**, and issue a full
 = Which currency is sent to HandyPay? =
 The gateway uses the currency saved on each WooCommerce order. Amounts, checkout sessions, order notes, and refunds therefore stay in the order currency instead of assuming US or Jamaican dollars.
 
+== Screenshots ==
+
+1. Customers pay with HandyPay at checkout.
+2. Store subscriptions: who pays, how much, and when next.
+3. Everything about one subscription, with the buttons to cancel or resume it.
+
 == Changelog ==
+
+= 1.3.0 =
+* The Subscriptions screen has a new look, with counts, search by order, name or email, and how often each subscription was renewed and for how much.
+* The result of every button is now shown to you in plain words.
+* My Account → Subscriptions explains what cancelling means and what to do about a refused card.
+* Fixed: with some themes the HandyPay logo at checkout was shown far too large.
 
 = 1.2.1 =
 Important security and payment fixes. Please update HandyPay Payments to 1.2.1 as well.

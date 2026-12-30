@@ -3,7 +3,7 @@
  * Plugin Name:       HandyPay for WooCommerce
  * Plugin URI:        https://handypay.me
  * Description:       Accept one-time and subscription payments at WooCommerce checkout with HandyPay. Customers pay on HandyPay's secure hosted page. Requires the HandyPay Payments plugin.
- * Version:           1.2.1
+ * Version:           1.3.0
  * Requires at least: 6.2
  * Requires PHP:      7.4
  * WC requires at least: 7.0
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'HANDYPAY_WC_VERSION', '1.2.1' );
+define( 'HANDYPAY_WC_VERSION', '1.3.0' );
 /** Oldest HandyPay Payments this plugin can take payments with. */
 define( 'HANDYPAY_WC_MIN_PAYMENTS', '1.2.0' );
 define( 'HANDYPAY_WC_FILE', __FILE__ );

@@ -34,6 +34,12 @@ class Handypay_WC_Gateway extends WC_Payment_Gateway {
 		add_action( 'woocommerce_thankyou_' . $this->id, array( $this, 'maybe_confirm_on_return' ) );
 	}
 
+	/** The logo beside the title at checkout. WooCommerce prints it without a size, and many themes then show it at its full 512 pixels. */
+	public function get_icon() {
+		$icon = '<img src="' . esc_url( $this->icon ) . '" alt="" width="24" height="24" style="width:24px;height:24px;max-width:24px" />';
+		return apply_filters( 'woocommerce_gateway_icon', $icon, $this->id ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- WooCommerce's own filter.
+	}
+
 	public function init_form_fields() {
 		$this->form_fields = array(
 			'enabled'              => array(

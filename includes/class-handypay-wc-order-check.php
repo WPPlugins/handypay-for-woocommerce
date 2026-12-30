@@ -129,7 +129,8 @@ class Handypay_WC_Order_Check {
 		echo '</p><form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><p>'
 			. '<input type="hidden" name="action" value="' . esc_attr( self::ACTION ) . '">';
 		wp_nonce_field( self::ACTION );
-		echo '<button type="submit" class="button button-primary">' . esc_html( $state['checked'] > 0 ? __( 'Check more orders', 'handypay-for-woocommerce' ) : __( 'Check my orders', 'handypay-for-woocommerce' ) ) . '</button> '
-			. '<button type="submit" name="dismiss" value="1" class="button">' . esc_html__( 'Skip', 'handypay-for-woocommerce' ) . '</button></p></form></div>';
+		$look = doing_action( 'handypay_app_notices' ) ? array( 'hpu-btn hpu-btn--sm hpu-btn--primary', 'hpu-btn hpu-btn--sm' ) : array( 'button button-primary', 'button' );
+		echo '<button type="submit" class="' . esc_attr( $look[0] ) . '">' . esc_html( $state['checked'] > 0 ? __( 'Check more orders', 'handypay-for-woocommerce' ) : __( 'Check my orders', 'handypay-for-woocommerce' ) ) . '</button> '
+			. '<button type="submit" name="dismiss" value="1" class="' . esc_attr( $look[1] ) . '">' . esc_html__( 'Skip', 'handypay-for-woocommerce' ) . '</button></p></form></div>';
 	}
 }
